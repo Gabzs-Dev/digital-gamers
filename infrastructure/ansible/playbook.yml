@@ -1,0 +1,30 @@
+
+---
+- name: Preparar ambiente do Digital Gamers
+  hosts: servidores
+  become: true
+
+  tasks:
+    - name: Atualizar lista de pacotes
+      apt:
+        update_cache: yes
+
+    - name: Instalar Docker
+      apt:
+        name: docker.io
+        state: present
+
+    - name: Garantir que o Docker esteja iniciado
+      service:
+        name: docker
+        state: started
+        enabled: yes
+
+    - name: Verificar versão do Docker
+      command: docker --version
+      register: docker_version
+      changed_when: false
+
+    - name: Exibir versão instalada
+      debug:
+        msg: "{{ docker_version.stdout }}"

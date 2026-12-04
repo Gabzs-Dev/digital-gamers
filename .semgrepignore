@@ -1,0 +1,8 @@
+# Arquivos gerados automaticamente
+coverage/
+dist/
+node_modules/
+
+# Bibliotecas e arquivos compilados
+build/
+*.min.js

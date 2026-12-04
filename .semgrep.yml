@@ -1,0 +1,15 @@
+
+rules:
+  - id: digital-gamers-no-untrusted-innerhtml
+    pattern: $ELEMENT.innerHTML = $CONTENT
+    message: Evite atribuir dados externos diretamente a innerHTML. Use textContent ou sanitizacao apropriada para evitar DOM-based XSS.
+    languages:
+      - javascript
+      - typescript
+    severity: ERROR
+    paths:
+      exclude:
+        - "coverage/**"
+        - "**/coverage/**"
+        - "dist/**"
+        - "node_modules/**"

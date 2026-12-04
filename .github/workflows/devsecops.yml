@@ -1,0 +1,206 @@
+name: Digital Gamers - DevSecOps
+
+on:
+  push:
+    branches:
+      - main
+      - "feature/**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  build-and-test:
+    name: Build e testes
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar codigo
+        uses: actions/checkout@v7
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Executar testes
+        run: npm test
+
+      - name: Gerar build de producao
+        run: npm run build
+
+  sast:
+    name: SAST - CodeQL e Semgrep
+    runs-on: ubuntu-latest
+    needs: build-and-test
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Baixar codigo
+        uses: actions/checkout@v7
+
+      - name: Inicializar CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: javascript-typescript
+          build-mode: none
+          queries: security-extended
+
+      - name: Verificar regra SAST didatica com Semgrep
+        run: |
+          docker run --rm \
+            -v "$PWD:/src" \
+            semgrep/semgrep \
+            semgrep scan --config /src/.semgrep.yml --error /src
+
+      - name: Finalizar analise CodeQL
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: "/language:javascript-typescript"
+
+  sca:
+    name: SCA - Dependencias npm
+    runs-on: ubuntu-latest
+    needs: build-and-test
+    steps:
+      - name: Baixar codigo
+        uses: actions/checkout@v7
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Salvar relatorio completo do npm audit
+        run: npm audit --json > npm-audit.json || true
+
+      - name: Bloquear vulnerabilidades High e Critical
+        run: npm audit --audit-level=high
+
+      - name: Publicar relatorio SCA
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-audit-report
+          path: npm-audit.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  image-and-dast:
+    name: Docker Build, Trivy e DAST
+    runs-on: ubuntu-latest
+    needs:
+      - build-and-test
+      - sast
+      - sca
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE_TAG: digital-gamers:${{ github.sha }}
+      GHCR_IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - name: Baixar codigo
+        uses: actions/checkout@v7
+
+      - name: Construir imagem Docker
+        run: docker build --pull -t "$IMAGE_TAG" .
+
+      - name: Analisar imagem com Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE_TAG }}
+          format: table
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Deploy temporario para DAST
+        run: |
+          docker run -d --name digital-gamers-dast -p 8082:3000 "$IMAGE_TAG"
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:8082/health > /dev/null; then
+              echo "Aplicacao pronta para o DAST."
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs digital-gamers-dast
+          exit 1
+
+      - name: DAST - OWASP ZAP Baseline
+        uses: zaproxy/action-baseline@v0.15.0
+        with:
+          target: "http://localhost:8082"
+          allow_issue_writing: false
+          fail_action: true
+
+      - name: Encerrar ambiente temporario
+        if: always()
+        run: |
+          docker rm -f digital-gamers-dast 2>/dev/null || true
+
+      - name: Autenticar no GitHub Container Registry
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publicar imagem aprovada no GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          docker tag "$IMAGE_TAG" "$GHCR_IMAGE:${GITHUB_SHA}"
+          docker push "$GHCR_IMAGE:${GITHUB_SHA}"
+
+  deploy:
+    name: Deploy Kubernetes (cluster remoto opcional)
+    runs-on: ubuntu-latest
+    needs: image-and-dast
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    env:
+      KUBE_CONFIG_B64: ${{ secrets.KUBE_CONFIG_B64 }}
+      GHCR_IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - name: Informar que o deploy remoto nao esta configurado
+        if: env.KUBE_CONFIG_B64 == ''
+        run: |
+          echo "Deploy remoto nao executado: configure o segredo KUBE_CONFIG_B64 para um cluster acessivel pelo GitHub Actions."
+          echo "Para Minikube local, siga o procedimento manual em docs/seguranca-e-deploy.md."
+
+      - name: Baixar codigo
+        if: env.KUBE_CONFIG_B64 != ''
+        uses: actions/checkout@v7
+
+      - name: Configurar kubectl
+        if: env.KUBE_CONFIG_B64 != ''
+        uses: azure/setup-kubectl@v4
+
+      - name: Configurar acesso ao cluster
+        if: env.KUBE_CONFIG_B64 != ''
+        run: |
+          mkdir -p "$HOME/.kube"
+          printf '%s' "$KUBE_CONFIG_B64" | base64 --decode > "$HOME/.kube/config"
+          chmod 600 "$HOME/.kube/config"
+          kubectl get nodes
+
+      - name: Atualizar imagem e aguardar Rolling Update
+        if: env.KUBE_CONFIG_B64 != ''
+        run: |
+          kubectl set image deployment/digital-gamers digital-gamers="$GHCR_IMAGE:${GITHUB_SHA}"
+          kubectl rollout status deployment/digital-gamers --timeout=180s
