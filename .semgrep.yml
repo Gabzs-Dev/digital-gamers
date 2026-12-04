@@ -1,15 +1,15 @@
+
 rules:
   - id: digital-gamers-no-untrusted-innerhtml
+    pattern: $ELEMENT.innerHTML = $CONTENT
+    message: Evite atribuir dados externos diretamente a innerHTML. Use textContent ou sanitizacao apropriada para evitar DOM-based XSS.
     languages:
       - javascript
       - typescript
-    message: >-
-      Evite atribuir dados externos diretamente a innerHTML. Use textContent
-      ou uma sanitizacao apropriada para evitar DOM-based XSS.
     severity: ERROR
-    metadata:
-      category: security
-      cwe: "CWE-79"
-      technology:
-        - javascript
-    pattern: $ELEMENT.innerHTML = $CONTENT
+    paths:
+      exclude:
+        - "coverage/**"
+        - "**/coverage/**"
+        - "dist/**"
+        - "node_modules/**"
